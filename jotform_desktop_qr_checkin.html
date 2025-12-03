@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Conference QR Check-In (Jotform)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+  <!-- QR scanner library -->
+  <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+
+  <style>
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      margin: 0;
+      padding: 0;
+      background: #f4f4f4;
+    }
+    header {
+      background: #1f3a93;
+      color: #fff;
+      padding: 12px 20px;
+      font-size: 18px;
+      font-weight: 600;
+    }
+    .container {
+      display: flex;
+      gap: 16px;
+      padding: 16px;
+    }
+    .left, .right {
+      background: #fff;
+      border-radius: 8px;
+      padding: 16px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.08);
+    }
+    .left {
+      flex: 2;
+      min-width: 320px;
+    }
+    .right {
+      flex: 1;
+      min-width: 260px;
+      max-width: 340px;
+    }
+    h2 {
+      margin-top: 0;
+      font-size: 18px;
+    }
+    label {
+      display: block;
+      margin-top: 8px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    input[type="text"], input[type="password"] {
+      width: 100%;
+      padding: 6px 8px;
+      margin-top: 4px;
+      box-sizing: border-box;
+      border-radius: 4px;
+      border: 1px solid #ccc;
+      font-size: 13px;
+    }
+    button {
+      margin-top: 10px;
+      padding: 8px 12px;
+      border: none;
+      border-radius: 4px;
+      background: #1f3a93;
+      color: #fff;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    #status {
+      margin-top: 8px;
+      font-size: 13px;
+      min-height: 18px;
+    }
+    #status.ok {
+      color: #0a7a27;
+    }
+    #status.error {
+      color: #b00020;
+    }
+    .log-entry {
+      font-size: 12px;
+      border-bottom: 1px solid #eee;
+      padding: 4px 0;
+    }
+    .log-time {
+      color: #555;
+      margin-right: 4px;
+    }
+    .log-name {
+      font-weight: 600;
+    }
+    .small {
+      font-size: 11px;
+      color: #777;
+      margin-top: 4px;
+    }
+    #qr-reader {
+      width: 100%;
+      max-width: 480px;
+      margin: 0 auto;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    Conference QR Check-In (Jotform Desktop Scanner)
+  </header>
+
+  <div class="container">
+    <!-- Scanner panel -->
+    <div class="left">
+      <h2>Scanner</h2>
+      <div id="qr-reader"></div>
+      <div id="status"></div>
+      <div class="small">
+        • Show attendee’s QR (with Submission ID) to the camera.<br />
+        • This page will look up the submission in Jotform and mark them as <b>Checked In</b>.
+      </div>
+    </div>
+
+    <!-- Config + last result panel -->
+    <div class="right">
+      <h2>Settings</h2>
+      <label>Jotform API Key</label>
+      <input type="password" id="apiKeyInput" placeholder="YOUR_JOTFORM_API_KEY" />
+
+      <label>Form ID</label>
+      <input type="text" id="formIdInput" placeholder="e.g., 231234567890123" />
+
+      <label>Check-In Field QID</label>
+      <input type="text" id="checkinQidInput" placeholder="e.g., 8" />
+
+      <label>Optional: Check-In Time Field QID</label>
+      <input type="text" id="timeQidInput" placeholder="e.g., 9 (or leave empty)" />
+
+      <button id="saveConfigBtn">Save Config (Local Only)</button>
+      <div class="small">
+        These values are stored only in your browser (localStorage).<br />
+        For production, consider moving the API key to a backend server.
+      </div>
+
+      <h2 style="margin-top:16px;">Last Check-In</h2>
+      <div id="lastCheckin">
+        <div class="small">No check-ins yet.</div>
+      </div>
+
+      <h2 style="margin-top:16px;">Recent Log</h2>
+      <div id="log"></div>
+    </div>
+  </div>
+
+  <script>
+    // ======== BASIC CONFIG FROM INPUTS / LOCALSTORAGE ========
+
+    const apiKeyInput = document.getElementById("apiKeyInput");
+    const formIdInput = document.getElementById("formIdInput");
+    const checkinQidInput = document.getElementById("checkinQidInput");
+    const timeQidInput = document.getElementById("timeQidInput");
+    const saveConfigBtn = document.getElementById("saveConfigBtn");
+    const statusEl = document.getElementById("status");
+    const lastCheckinEl = document.getElementById("lastCheckin");
+    const logEl = document.getElementById("log");
+
+    // Load any saved config
+    const savedConfig = JSON.parse(localStorage.getItem("jotformCheckinConfig") || "{}");
+    if (savedConfig.apiKey) apiKeyInput.value = savedConfig.apiKey;
+    if (savedConfig.formId) formIdInput.value = savedConfig.formId;
+    if (savedConfig.checkinQid) checkinQidInput.value = savedConfig.checkinQid;
+    if (savedConfig.timeQid) timeQidInput.value = savedConfig.timeQid;
+
+    saveConfigBtn.addEventListener("click", () => {
+      const cfg = {
+        apiKey: apiKeyInput.value.trim(),
+        formId: formIdInput.value.trim(),
+        checkinQid: checkinQidInput.value.trim(),
+        timeQid: timeQidInput.value.trim()
+      };
+      localStorage.setItem("jotformCheckinConfig", JSON.stringify(cfg));
+      showStatus("Configuration saved locally.", "ok");
+    });
+
+    function getConfig() {
+      return {
+        apiKey: apiKeyInput.value.trim(),
+        formId: formIdInput.value.trim(),
+        checkinQid: checkinQidInput.value.trim(),
+        timeQid: timeQidInput.value.trim()
+      };
+    }
+
+    function showStatus(message, type = "") {
+      statusEl.textContent = message;
+      statusEl.className = type ? type : "";
+    }
+
+    function addLogEntry(data) {
+      const div = document.createElement("div");
+      div.className = "log-entry";
+      const now = new Date();
+      const time = now.toLocaleTimeString();
+      div.innerHTML = `
+        <span class="log-time">[${time}]</span>
+        <span class="log-name">${data.name || "Unknown Name"}</span>
+        &mdash; ${data.email || "No email"} (ID: ${data.submissionId})
+      `;
+      logEl.prepend(div);
+    }
+
+    function showLastCheckin(data) {
+      lastCheckinEl.innerHTML = `
+        <div><strong>Name:</strong> ${data.name || "Unknown"}</div>
+        <div><strong>Email:</strong> ${data.email || "Unknown"}</div>
+        <div><strong>Submission ID:</strong> ${data.submissionId}</div>
+        <div><strong>Check-In Status:</strong> ${data.statusText}</div>
+      `;
+    }
+
+    // ======== JOTFORM API HELPERS ========
+
+    async function fetchSubmission(submissionId, apiKey) {
+      const url = `https://api.jotform.com/submission/${submissionId}?apiKey=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(url);
+      if (!res.ok) {
+        throw new Error("Failed to fetch submission (" + res.status + ")");
+      }
+      const json = await res.json();
+      if (!json.content) {
+        throw new Error("No submission content returned.");
+      }
+      return json.content;
+    }
+
+    async function markCheckedIn(submissionId, cfg) {
+      const { apiKey, checkinQid, timeQid } = cfg;
+      if (!apiKey || !checkinQid) {
+        throw new Error("API key or Check-In QID missing in config.");
+      }
+
+      const url = `https://api.jotform.com/submission/${submissionId}?apiKey=${encodeURIComponent(apiKey)}`;
+
+      // Build body params like: submission[QID]=Yes
+      const params = new URLSearchParams();
+      params.append(`submission[${checkinQid}]`, "Checked In");
+
+      // Optional timestamp field
+      if (timeQid) {
+        const nowIso = new Date().toISOString();
+        params.append(`submission[${timeQid}]`, nowIso);
+      }
+
+      const res = await fetch(url, {
+        method: "POST",
+        body: params
+      });
+
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error("Failed to update submission: " + res.status + " " + text);
+      }
+      return true;
+    }
+
+    function extractBasicInfo(submission) {
+      // Try to guess name/email from answers
+      let name = "";
+      let email = "";
+
+      if (submission.answers) {
+        for (const key of Object.keys(submission.answers)) {
+          const ans = submission.answers[key];
+          if (!ans) continue;
+          if (!name && ans.name && ans.answer) {
+            // FullName type
+            if (typeof ans.answer === "object") {
+              const parts = [];
+              if (ans.answer.first) parts.push(ans.answer.first);
+              if (ans.answer.last) parts.push(ans.answer.last);
+              name = parts.join(" ");
+            } else {
+              name = String(ans.answer);
+            }
+          }
+          if (!email && ans.type === "control_email" && ans.answer) {
+            email = ans.answer;
+          }
+        }
+      }
+
+      return {
+        name: name || submission.pretty || "",
+        email
+      };
+    }
+
+    // ======== QR SCANNER SETUP ========
+
+    function onScanSuccess(decodedText, decodedResult) {
+      // decodedText is the QR content; we expect a Jotform submission ID
+      const cfg = getConfig();
+      const submissionId = decodedText.trim();
+
+      console.log("QR decoded:", submissionId);
+
+      if (!cfg.apiKey) {
+        showStatus("Error: Please enter your Jotform API key and save config.", "error");
+        return;
+      }
+
+      showStatus(`Scanning… Submission ID: ${submissionId}`);
+
+      processCheckIn(submissionId, cfg)
+        .catch(err => {
+          console.error(err);
+          showStatus("Error: " + err.message, "error");
+        });
+    }
+
+    async function processCheckIn(submissionId, cfg) {
+      try {
+        // 1) Get submission details
+        const submission = await fetchSubmission(submissionId, cfg.apiKey);
+        const info = extractBasicInfo(submission);
+
+        // 2) Mark as Checked-In via API
+        await markCheckedIn(submissionId, cfg);
+
+        const data = {
+          submissionId,
+          name: info.name || "(No name)",
+          email: info.email || "(No email)",
+          statusText: "Checked In"
+        };
+
+        showStatus(`✔ Checked in: ${data.name}`, "ok");
+        showLastCheckin(data);
+        addLogEntry(data);
+      } catch (err) {
+        showStatus("Check-in failed: " + err.message, "error");
+        throw err;
+      }
+    }
+
+    // Initialize scanner when page loads
+    window.addEventListener("load", () => {
+      const html5QrcodeScanner = new Html5QrcodeScanner(
+        "qr-reader",
+        {
+          fps: 10,
+          qrbox: { width: 250, height: 250 }
+        },
+        /* verbose= */ false
+      );
+      html5QrcodeScanner.render(onScanSuccess);
+    });
+  </script>
+</body>
+</html>
